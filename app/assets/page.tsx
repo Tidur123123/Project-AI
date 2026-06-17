@@ -3,6 +3,71 @@ import Link from 'next/link';
 import { useEffect, useState, useRef } from 'react';
 import { Plus, Search, Filter, MoreHorizontal, X, ChevronDown } from 'lucide-react';
 
+// Parse stored cost string like "Rp 15.000.000" → number
+function parseCost(str: string): number {
+  if (!str) return 0;
+  return Number(String(str).replace(/[^0-9]/g, '')) || 0;
+}
+
+// Years elapsed from purchase date to today
+function yearsElapsed(dateStr: string): number {
+  if (!dateStr) return 0;
+  const purchase = new Date(dateStr);
+  const now = new Date();
+  return Math.max(0, (now.getTime() - purchase.getTime()) / (1000 * 60 * 60 * 24 * 365.25));
+}
+
+// Remaining useful life in years (clamped ≥ 0)
+function usefulLifeLeft(asset: any): number {
+  const total = Number(asset.usefulLife) || 0;
+  const elapsed = yearsElapsed(asset.date);
+  return Math.max(0, total - elapsed);
+}
+
+// Current book value based on depreciation method
+function bookValue(asset: any): number {
+  const cost = parseCost(asset.cost);
+  const residual = parseCost(asset.residualValue);
+  const total = Number(asset.usefulLife) || 1;
+  const elapsed = yearsElapsed(asset.date);
+
+  if (asset.method === 'Double Declining Balance') {
+    const rate = (2 / total);
+    let bv = cost;
+    // Apply DDB year by year up to elapsed years
+    const wholeYears = Math.min(Math.floor(elapsed), total);
+    for (let i = 0; i < wholeYears; i++) {
+      const dep = bv * rate;
+      bv = Math.max(residual, bv - dep);
+    }
+    // Partial year fraction
+    const fraction = elapsed - wholeYears;
+    if (fraction > 0 && wholeYears < total) {
+      const dep = bv * rate * fraction;
+      bv = Math.max(residual, bv - dep);
+    }
+    return Math.max(residual, bv);
+  } else {
+    // Straight Line
+    const annualDep = (cost - residual) / total;
+    const totalDep = annualDep * Math.min(elapsed, total);
+    return Math.max(residual, cost - totalDep);
+  }
+}
+
+function formatRp(val: number): string {
+  return 'Rp ' + Math.round(val).toLocaleString('id-ID');
+}
+
+function lifeLeftLabel(yearsLeft: number): string {
+  if (yearsLeft <= 0) return 'Expired';
+  const years = Math.floor(yearsLeft);
+  const months = Math.round((yearsLeft - years) * 12);
+  if (years === 0) return `${months}mo left`;
+  if (months === 0) return `${years}yr left`;
+  return `${years}yr ${months}mo left`;
+}
+
 export default function AssetsPage() {
   const [assets, setAssets] = useState<any[]>([]);
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
@@ -191,6 +256,8 @@ export default function AssetsPage() {
                 <th className="px-6 py-4">Category</th>
                 <th className="px-6 py-4">Acquisition Cost</th>
                 <th className="px-6 py-4">Depr. Method</th>
+                <th className="px-6 py-4">Useful Life Left</th>
+                <th className="px-6 py-4">Value Left</th>
                 <th className="px-6 py-4">Status</th>
                 <th className="px-6 py-4 text-right">Actions</th>
               </tr>
@@ -198,7 +265,7 @@ export default function AssetsPage() {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/50">
               {filteredAssets.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center text-slate-400 dark:text-slate-500">
+                  <td colSpan={9} className="px-6 py-12 text-center text-slate-400 dark:text-slate-500">
                     {assets.length === 0
                       ? 'No assets found. Click "Add Asset" to get started.'
                       : 'No assets match your current filters.'}
@@ -216,6 +283,57 @@ export default function AssetsPage() {
                   </td>
                   <td className="px-6 py-4 font-semibold text-slate-800 dark:text-slate-200">{asset.cost}</td>
                   <td className="px-6 py-4">{asset.method}</td>
+                  <td className="px-6 py-4 min-w-[160px]">
+                    {(() => {
+                      const total = Number(asset.usefulLife) || 0;
+                      const left = usefulLifeLeft(asset);
+                      const pct = total > 0 ? Math.min(100, (left / total) * 100) : 0;
+                      const expired = left <= 0;
+                      return (
+                        <div className="space-y-1">
+                          <span className={`text-xs font-semibold ${
+                            expired ? 'text-rose-400' : pct > 40 ? 'text-emerald-400' : 'text-amber-400'
+                          }`}>
+                            {lifeLeftLabel(left)}
+                          </span>
+                          <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden">
+                            <div
+                              className={`h-1.5 rounded-full transition-all ${
+                                expired ? 'bg-rose-500' : pct > 40 ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                            {total}yr total
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </td>
+                  <td className="px-6 py-4 min-w-[140px]">
+                    {(() => {
+                      const cost = parseCost(asset.cost);
+                      const bv = bookValue(asset);
+                      const pct = cost > 0 ? Math.min(100, (bv / cost) * 100) : 0;
+                      return (
+                        <div className="space-y-1">
+                          <span className="text-xs font-semibold text-indigo-400">
+                            {formatRp(bv)}
+                          </span>
+                          <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden">
+                            <div
+                              className="h-1.5 rounded-full bg-indigo-500 transition-all"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                            {Math.round(pct)}% of cost
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </td>
                   <td className="px-6 py-4">
                     <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
                       asset.status === 'Active' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'
